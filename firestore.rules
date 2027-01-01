@@ -1,0 +1,489 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers (Denial-of-Wallet order: Auth -> Static -> Relational)
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOutletId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateString(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBootstrapAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'etc.chotos@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function outletExists(outletId) {
+      return exists(/databases/$(database)/documents/outlets/$(outletId));
+    }
+
+    function isOutletMember(outletId) {
+      return isSignedIn() &&
+        outletExists(outletId) &&
+        exists(/databases/$(database)/documents/outlets/$(outletId)/members/$(request.auth.uid));
+    }
+
+    function hasActiveOutletAccess() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.hasOutletAccess == true;
+    }
+
+    // =========================================================================
+    // Validation Blueprints (called on BOTH create and update)
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.uid is string &&
+        data.uid == userId &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 200 &&
+        data.displayName is string &&
+        data.displayName.size() <= 120 &&
+        data.role in ['admin', 'staff'] &&
+        data.hasOutletAccess is bool &&
+        data.assignedOutletIds is list &&
+        data.assignedOutletIds.size() <= 10 &&
+        (data.assignedOutletIds.size() == 0 || (data.assignedOutletIds[0] is string && isValidOutletId(data.assignedOutletIds[0]))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminEntry(data, userId) {
+      return data.uid is string &&
+        data.uid == userId &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 200 &&
+        data.addedBy is string &&
+        data.addedBy.size() >= 1 &&
+        data.addedBy.size() <= 128 &&
+        data.addedBy.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOutlet(data, outletId) {
+      return data.id is string &&
+        data.id == outletId &&
+        isValidOutletId(data.id) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOutletMember(data, outletId, memberUid) {
+      return data.uid is string &&
+        data.uid == memberUid &&
+        isValidId(data.uid) &&
+        data.outletId is string &&
+        data.outletId == outletId &&
+        isValidOutletId(data.outletId) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 200 &&
+        data.displayName is string &&
+        data.displayName.size() <= 120 &&
+        data.addedBy is string &&
+        data.addedBy.size() >= 1 &&
+        data.addedBy.size() <= 128 &&
+        data.addedBy.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSalesEntryDoc(data, outletId, entryId) {
+      return data.id is string &&
+        data.id == entryId &&
+        isValidId(data.id) &&
+        data.outletId is string &&
+        data.outletId == outletId &&
+        isValidOutletId(data.outletId) &&
+        data.ownerUid is string &&
+        isValidId(data.ownerUid) &&
+        isValidDateString(data.date) &&
+        data.payload is map &&
+        data.payload.keys().size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOutletScopedDoc(data, outletId, docId) {
+      return data.id is string &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.outletId is string &&
+        data.outletId == outletId &&
+        isValidOutletId(data.outletId) &&
+        data.payload is map &&
+        data.payload.keys().size() <= 200 &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppConfigDoc(data, configId) {
+      return data.id is string &&
+        data.id == configId &&
+        isValidOutletId(data.id) &&
+        data.payload is map &&
+        data.payload.keys().size() <= 200 &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // /users/{userId} — PII isolated, anti-privilege-escalation
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['uid', 'email', 'displayName', 'role', 'hasOutletAccess', 'assignedOutletIds', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'role', 'hasOutletAccess', 'assignedOutletIds', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().email == request.auth.token.email &&
+            (
+              (isBootstrapAdmin() && incoming().role == 'admin' && incoming().hasOutletAccess == true) ||
+              (incoming().role == 'staff' && incoming().hasOutletAccess == false && incoming().assignedOutletIds.size() == 0)
+            )
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'hasOutletAccess', 'assignedOutletIds', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().hasOutletAccess == existing().hasOutletAccess && incoming().assignedOutletIds == existing().assignedOutletIds && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // =========================================================================
+    // /admins/{userId} — Admin registry
+    // =========================================================================
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+
+      allow create: if isAdmin() &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['uid', 'email', 'addedBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'addedBy', 'createdAt']) &&
+        isValidAdminEntry(incoming(), userId) &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // =========================================================================
+    // /appConfig/formulas — ADMIN-ONLY READ & WRITE
+    // =========================================================================
+    match /appConfig/formulas {
+      allow get: if isAdmin();
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+        incoming().keys().hasAll(['id', 'payload', 'updatedBy', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'payload', 'updatedBy', 'updatedAt']) &&
+        isValidAppConfigDoc(incoming(), 'formulas') &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidAppConfigDoc(incoming(), 'formulas') &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // /appConfig/{configId} — settings & monitoringConfig (NOT formulas)
+    // =========================================================================
+    match /appConfig/{configId} {
+      allow get: if isSignedIn() &&
+        configId in ['settings', 'monitoringConfig'] &&
+        (isAdmin() || hasActiveOutletAccess());
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+        configId in ['settings', 'monitoringConfig'] &&
+        incoming().keys().hasAll(['id', 'payload', 'updatedBy', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'payload', 'updatedBy', 'updatedAt']) &&
+        isValidAppConfigDoc(incoming(), configId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        configId in ['settings', 'monitoringConfig'] &&
+        isValidAppConfigDoc(incoming(), configId) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // /outlets/{outletId} — Master Gate for 2+ outlets
+    // =========================================================================
+    match /outlets/{outletId} {
+      allow get: if isSignedIn() && isValidOutletId(outletId) && (isAdmin() || isOutletMember(outletId));
+      allow list: if isAdmin() && existing().id is string;
+
+      allow create: if isAdmin() &&
+        isValidOutletId(outletId) &&
+        incoming().keys().hasAll(['id', 'name', 'active', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'name', 'active', 'createdAt', 'updatedAt']) &&
+        isValidOutlet(incoming(), outletId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidOutletId(outletId) &&
+        isValidOutlet(incoming(), outletId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'active', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Outlet members subcollection (Master Gate)
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidOutletId(outletId) && isValidId(memberUid) && (isOwner(memberUid) || isAdmin());
+        allow list: if isAdmin() && existing().outletId == outletId;
+
+        allow create: if isAdmin() &&
+          isValidOutletId(outletId) &&
+          isValidId(memberUid) &&
+          outletExists(outletId) &&
+          incoming().keys().hasAll(['uid', 'outletId', 'email', 'displayName', 'addedBy', 'createdAt']) &&
+          incoming().keys().hasOnly(['uid', 'outletId', 'email', 'displayName', 'addedBy', 'createdAt']) &&
+          isValidOutletMember(incoming(), outletId, memberUid) &&
+          incoming().addedBy == request.auth.uid &&
+          incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidOutletId(outletId) && isValidId(memberUid);
+      }
+
+      // Daily sales entries scoped to outlet
+      match /salesEntries/{entryId} {
+        allow get: if isSignedIn() && isValidOutletId(outletId) && isValidId(entryId) && (isAdmin() || isOutletMember(outletId));
+        allow list: if isSignedIn() && existing().outletId == outletId && (isAdmin() || isOutletMember(outletId));
+
+        allow create: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(entryId) &&
+          incoming().keys().hasAll(['id', 'outletId', 'ownerUid', 'date', 'payload', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'outletId', 'ownerUid', 'date', 'payload', 'createdAt', 'updatedAt']) &&
+          isValidSalesEntryDoc(incoming(), outletId, entryId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow update: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(entryId) &&
+          isValidSalesEntryDoc(incoming(), outletId, entryId) &&
+          incoming().id == existing().id &&
+          incoming().outletId == existing().outletId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'payload', 'updatedAt']) &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow delete: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(entryId) &&
+          (isAdmin() || (isOutletMember(outletId) && existing().ownerUid == request.auth.uid));
+      }
+
+      // Custom pages data scoped to outlet
+      match /customPages/{pageId} {
+        allow get: if isSignedIn() && isValidOutletId(outletId) && isValidId(pageId) && (isAdmin() || isOutletMember(outletId));
+        allow list: if isSignedIn() && existing().outletId == outletId && (isAdmin() || isOutletMember(outletId));
+
+        allow create: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(pageId) &&
+          incoming().keys().hasAll(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          isValidOutletScopedDoc(incoming(), outletId, pageId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow update: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(pageId) &&
+          isValidOutletScopedDoc(incoming(), outletId, pageId) &&
+          incoming().id == existing().id &&
+          incoming().outletId == existing().outletId &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']) &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow delete: if isAdmin() && isValidOutletId(outletId) && isValidId(pageId);
+      }
+
+      // Stocklist data scoped to outlet
+      match /stocklist/{docId} {
+        allow get: if isSignedIn() && isValidOutletId(outletId) && isValidId(docId) && (isAdmin() || isOutletMember(outletId));
+        allow list: if isSignedIn() && existing().outletId == outletId && (isAdmin() || isOutletMember(outletId));
+
+        allow create: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(docId) &&
+          incoming().keys().hasAll(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          isValidOutletScopedDoc(incoming(), outletId, docId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow update: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(docId) &&
+          isValidOutletScopedDoc(incoming(), outletId, docId) &&
+          incoming().id == existing().id &&
+          incoming().outletId == existing().outletId &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']) &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow delete: if isAdmin() && isValidOutletId(outletId) && isValidId(docId);
+      }
+
+      // Stock opname data scoped to outlet
+      match /stockOpname/{opnameKey} {
+        allow get: if isSignedIn() && isValidOutletId(outletId) && isValidId(opnameKey) && (isAdmin() || isOutletMember(outletId));
+        allow list: if isSignedIn() && existing().outletId == outletId && (isAdmin() || isOutletMember(outletId));
+
+        allow create: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(opnameKey) &&
+          incoming().keys().hasAll(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          isValidOutletScopedDoc(incoming(), outletId, opnameKey) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow update: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(opnameKey) &&
+          isValidOutletScopedDoc(incoming(), outletId, opnameKey) &&
+          incoming().id == existing().id &&
+          incoming().outletId == existing().outletId &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']) &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow delete: if isAdmin() && isValidOutletId(outletId) && isValidId(opnameKey);
+      }
+
+      // Monitoring data per month scoped to outlet
+      match /monitoringData/{monthKey} {
+        allow get: if isSignedIn() && isValidOutletId(outletId) && isValidId(monthKey) && (isAdmin() || isOutletMember(outletId));
+        allow list: if isSignedIn() && existing().outletId == outletId && (isAdmin() || isOutletMember(outletId));
+
+        allow create: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(monthKey) &&
+          incoming().keys().hasAll(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'outletId', 'payload', 'updatedBy', 'updatedAt']) &&
+          isValidOutletScopedDoc(incoming(), outletId, monthKey) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow update: if isSignedIn() &&
+          isValidOutletId(outletId) &&
+          isValidId(monthKey) &&
+          isValidOutletScopedDoc(incoming(), outletId, monthKey) &&
+          incoming().id == existing().id &&
+          incoming().outletId == existing().outletId &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']) &&
+          (isAdmin() || isOutletMember(outletId));
+
+        allow delete: if isAdmin() && isValidOutletId(outletId) && isValidId(monthKey);
+      }
+    }
+  }
+}

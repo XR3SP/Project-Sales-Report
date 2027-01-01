@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   BarChart3,
   Boxes,
@@ -10,14 +11,37 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Percent,
   Settings,
+  Store,
   Table2,
+  Users,
   X,
 } from 'lucide-react';
+import { auth } from './firebase';
+import { AuthGate } from './components/AuthGate';
+import {
+  deleteSalesEntryCloud,
+  ensureDefaultOutlets,
+  ensureUserProfile,
+  loadAvailableOutlets,
+  loadGlobalConfig,
+  loadOutletOperationalData,
+  migrateLocalDataToOutletCloud,
+  OutletInfo,
+  saveAppSettingsCloud,
+  saveCustomPageStateCloud,
+  saveFormulasCloud,
+  saveMonitoringMonthCloud,
+  saveStocklistCloud,
+  upsertSalesEntryCloud,
+} from './services/firestoreService';
+import { MonitoringConfig, MonitoringDataMap } from './types/monitoring';
+import { loadMonitoringConfig, loadMonitoringData } from './utils/monitoringStorage';
 import { SalesForm, SalesFormPayload } from './components/SalesForm';
 import { SalesTable } from './components/SalesTable';
 import { AdditionalRecapMatrix, CupsRecapMatrix } from './components/CupsRecapMatrix';
@@ -40,6 +64,10 @@ const loadMonitoringProduksiPage = () =>
   import('./components/MonitoringProduksiPage').then((m) => ({
     default: m.MonitoringProduksiPage,
   }));
+const loadAdminAccessPanel = () =>
+  import('./components/AdminAccessPanel').then((m) => ({
+    default: m.AdminAccessPanel,
+  }));
 
 const SettingsPage = lazy(loadSettingsPage);
 const CustomPageView = lazy(loadCustomPageView);
@@ -49,6 +77,7 @@ const SalesBotolPage = lazy(loadSalesBotolPage);
 const PersentasePage = lazy(loadPersentasePage);
 const DsaPage = lazy(loadDsaPage);
 const MonitoringProduksiPage = lazy(loadMonitoringProduksiPage);
+const AdminAccessPanel = lazy(loadAdminAccessPanel);
 import {
   DateRangeFilter,
   EdcStatusFilter,
@@ -58,18 +87,17 @@ import {
 } from './types/sales';
 import { AppSettings } from './types/settings';
 import { FormulaConfig } from './types/formula';
-import { loadSettings, saveSettings } from './utils/settingsStorage';
-import { loadFormulaConfig, saveFormulaConfig } from './utils/formulaStorage';
+import { loadSettings } from './utils/settingsStorage';
+import { loadFormulaConfig } from './utils/formulaStorage';
 import {
   CustomPageDataMap,
   CustomPageSavedState,
   loadCustomPageData,
-  saveCustomPageData,
 } from './utils/customPageStorage';
 import { StockOpnameDataMap } from './types/stockOpname';
 import { loadStockOpnameData } from './utils/stockOpnameStorage';
 import { StocklistConfig } from './types/stocklist';
-import { loadStocklistConfig, saveStocklistConfig } from './utils/stocklistStorage';
+import { loadStocklistConfig } from './utils/stocklistStorage';
 import {
   exportEntriesToCsv,
   formatNumber,
@@ -78,7 +106,6 @@ import {
   getDisplayMethodLabel,
   getTodayISO,
   loadSalesEntries,
-  saveSalesEntries,
   summarizeCupsText,
 } from './utils/salesStorage';
 
@@ -91,6 +118,7 @@ type AppPage =
   | 'dsa'
   | 'monitoring'
   | 'stocklist'
+  | 'akses'
   | 'pengaturan'
   | `page_${string}`;
 
@@ -101,14 +129,26 @@ interface ToastState {
 }
 
 export default function App() {
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [authLoadingProfile, setAuthLoadingProfile] = useState<boolean>(false);
+  const [outlets, setOutlets] = useState<OutletInfo[]>([]);
+  const [activeOutletId, setActiveOutletId] = useState<string>('');
+  const [cloudLoadingOutlet, setCloudLoadingOutlet] = useState<boolean>(false);
+  const [cloudMonitoringData, setCloudMonitoringData] = useState<MonitoringDataMap>({});
+  const [cloudMonitoringConfig, setCloudMonitoringConfig] = useState<MonitoringConfig | null>(null);
+
   const [activePage, setActivePage] = useState<AppPage>('input');
-  const [entries, setEntries] = useState<SalesEntry[]>(() => loadSalesEntries());
+  const [entries, setEntries] = useState<SalesEntry[]>([]);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [formulas, setFormulas] = useState<FormulaConfig>(() => loadFormulaConfig());
+  const [formulas, setFormulas] = useState<FormulaConfig>({});
   const [customPageData, setCustomPageData] = useState<CustomPageDataMap>(() =>
     loadCustomPageData()
   );
-  const [stockOpnameData] = useState<StockOpnameDataMap>(() => loadStockOpnameData());
+  const [stockOpnameData, setStockOpnameData] = useState<StockOpnameDataMap>(() =>
+    loadStockOpnameData()
+  );
   const [stocklist, setStocklist] = useState<StocklistConfig>(() => loadStocklistConfig());
   const [editingEntry, setEditingEntry] = useState<SalesEntry | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -125,51 +165,13 @@ export default function App() {
 
   const dateInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const stocklistSyncTimerRef = useRef<number | null>(null);
+  const customPageSyncTimersRef = useRef<Record<string, number>>({});
+  const monitoringSyncTimerRef = useRef<number | null>(null);
+  const skipNextOutletSyncRef = useRef<boolean>(false);
+  const lastSavedMonitoringByMonthRef = useRef<Record<string, string>>({});
 
-  const entriesMountedRef = useRef(false);
-  useEffect(() => {
-    if (!entriesMountedRef.current) {
-      entriesMountedRef.current = true;
-      return;
-    }
-    saveSalesEntries(entries);
-  }, [entries]);
-
-  const settingsMountedRef = useRef(false);
-  useEffect(() => {
-    if (!settingsMountedRef.current) {
-      settingsMountedRef.current = true;
-      return;
-    }
-    saveSettings(settings);
-  }, [settings]);
-
-  const formulasMountedRef = useRef(false);
-  useEffect(() => {
-    if (!formulasMountedRef.current) {
-      formulasMountedRef.current = true;
-      return;
-    }
-    saveFormulaConfig(formulas);
-  }, [formulas]);
-
-  const customPageMountedRef = useRef(false);
-  useEffect(() => {
-    if (!customPageMountedRef.current) {
-      customPageMountedRef.current = true;
-      return;
-    }
-    saveCustomPageData(customPageData);
-  }, [customPageData]);
-
-  const stocklistMountedRef = useRef(false);
-  useEffect(() => {
-    if (!stocklistMountedRef.current) {
-      stocklistMountedRef.current = true;
-      return;
-    }
-    saveStocklistConfig(stocklist);
-  }, [stocklist]);
+  // Firestore is the source of truth after login; keep localStorage intact as pre-migration backup.
 
   // Prefetch secondary pages silently in background after initial paint so switching tabs feels instant.
   useEffect(() => {
@@ -197,6 +199,118 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  const activeOutletName = useMemo(() => {
+    const found = outlets.find((o) => o.id === activeOutletId);
+    return found?.name || settings.outletName || 'Outlet 1';
+  }, [outlets, activeOutletId, settings.outletName]);
+
+  const effectiveSettings = useMemo<AppSettings>(
+    () => ({ ...settings, outletName: activeOutletName }),
+    [settings, activeOutletName]
+  );
+
+  // Sync Firebase Auth state & bootstrap profile/outlets/global config
+  const bootstrapSession = useCallback(async (user: User) => {
+    setAuthLoadingProfile(true);
+    try {
+      const { profile, isAdmin: adminFlag } = await ensureUserProfile(user);
+      setIsAdmin(adminFlag);
+
+      let availOutlets: OutletInfo[];
+      if (adminFlag) {
+        availOutlets = await ensureDefaultOutlets(loadSettings().outletName);
+      } else {
+        availOutlets = await loadAvailableOutlets(profile, false);
+      }
+      setOutlets(availOutlets);
+
+      if (adminFlag || availOutlets.length > 0) {
+        const globalCfg = await loadGlobalConfig(adminFlag);
+        if (globalCfg.settings) {
+          setSettings(globalCfg.settings);
+        }
+        if (globalCfg.monitoringConfig) {
+          setCloudMonitoringConfig(globalCfg.monitoringConfig);
+        }
+        if (adminFlag) {
+          if (globalCfg.formulas) {
+            setFormulas(globalCfg.formulas);
+          }
+        } else {
+          // Staff never loads or exposes admin formulas.
+          setFormulas({});
+        }
+
+        setActiveOutletId((prev) =>
+          availOutlets.some((o) => o.id === prev) ? prev : (availOutlets[0]?.id ?? '')
+        );
+      } else {
+        setActiveOutletId('');
+        setFormulas({});
+      }
+    } finally {
+      setAuthLoadingProfile(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (user) {
+        void bootstrapSession(user);
+      } else {
+        setIsAdmin(false);
+        setOutlets([]);
+        setActiveOutletId('');
+        setFormulas({});
+      }
+    });
+    return unsub;
+  }, [bootstrapSession]);
+
+  // Load operational data scoped to the selected outlet from Firestore
+  useEffect(() => {
+    if (!authReady || !authUser || !activeOutletId) return;
+    let alive = true;
+    const load = async () => {
+      setCloudLoadingOutlet(true);
+      skipNextOutletSyncRef.current = true;
+      try {
+        const data = await loadOutletOperationalData(activeOutletId);
+        if (!alive) return;
+        setEntries(data.entries);
+        setCustomPageData(data.customPageData);
+        if (data.stocklist) setStocklist(data.stocklist);
+        setStockOpnameData(data.stockOpnameData);
+        setCloudMonitoringData(data.monitoringData);
+
+        const byMonth: Record<string, MonitoringDataMap> = {};
+        for (const [dateKey, val] of Object.entries(data.monitoringData)) {
+          const mk = /^\d{4}-\d{2}/.test(dateKey) ? dateKey.slice(0, 7) : 'misc';
+          if (!byMonth[mk]) byMonth[mk] = {};
+          byMonth[mk][dateKey] = val;
+        }
+        const hashed: Record<string, string> = {};
+        for (const [mk, mm] of Object.entries(byMonth)) {
+          hashed[mk] = JSON.stringify(mm);
+        }
+        lastSavedMonitoringByMonthRef.current = hashed;
+      } finally {
+        if (alive) {
+          setCloudLoadingOutlet(false);
+          window.setTimeout(() => {
+            skipNextOutletSyncRef.current = false;
+          }, 50);
+        }
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [authReady, authUser, activeOutletId]);
+
   useEffect(() => {
     if (
       activePage.startsWith('page_') &&
@@ -204,16 +318,34 @@ export default function App() {
     ) {
       setActivePage('input');
     }
-  }, [activePage, settings.customPages]);
+    if (!isAdmin && (activePage === 'pengaturan' || activePage === 'akses')) {
+      setActivePage('input');
+    }
+  }, [activePage, settings.customPages, isAdmin]);
 
   const handleSaveSettingsAndFormulas = (nextSettings: AppSettings, nextFormulas: FormulaConfig) => {
     setSettings(nextSettings);
     setFormulas(nextFormulas);
+    if (authUser && isAdmin) {
+      void Promise.all([
+        saveAppSettingsCloud(nextSettings, authUser.uid),
+        saveFormulasCloud(nextFormulas, authUser.uid),
+      ])
+        .then(() => showToast('Pengaturan dan formula tersimpan di cloud.'))
+        .catch(() => showToast('Gagal menyimpan ke cloud.'));
+      return;
+    }
     showToast('Pengaturan dan formula berhasil disimpan.');
   };
 
   const handleSaveFormulasImmediate = (nextFormulas: FormulaConfig) => {
     setFormulas(nextFormulas);
+    if (authUser && isAdmin) {
+      void saveFormulasCloud(nextFormulas, authUser.uid)
+        .then(() => showToast('Formula langsung aktif dan tersimpan di cloud.'))
+        .catch(() => showToast('Gagal menyimpan formula ke cloud.'));
+      return;
+    }
     showToast('Formula langsung aktif dan tersimpan.');
   };
 
@@ -222,12 +354,112 @@ export default function App() {
       ...prev,
       [pageId]: nextState,
     }));
+    if (!authUser || !activeOutletId || skipNextOutletSyncRef.current) return;
+    if (customPageSyncTimersRef.current[pageId]) {
+      window.clearTimeout(customPageSyncTimersRef.current[pageId]);
+    }
+    const uid = authUser.uid;
+    const outletId = activeOutletId;
+    customPageSyncTimersRef.current[pageId] = window.setTimeout(() => {
+      void saveCustomPageStateCloud(outletId, pageId, nextState, uid).catch(() => {
+        showToast('Gagal menyinkronkan halaman kustom ke cloud.');
+      });
+      delete customPageSyncTimersRef.current[pageId];
+    }, 1000);
+  };
+
+  const handleStocklistChange = (next: StocklistConfig) => {
+    setStocklist(next);
+    if (!authUser || !activeOutletId || skipNextOutletSyncRef.current) return;
+    if (stocklistSyncTimerRef.current !== null) {
+      window.clearTimeout(stocklistSyncTimerRef.current);
+    }
+    const uid = authUser.uid;
+    const outletId = activeOutletId;
+    stocklistSyncTimerRef.current = window.setTimeout(() => {
+      void saveStocklistCloud(outletId, next, uid).catch(() => {
+        showToast('Gagal menyinkronkan stocklist ke cloud.');
+      });
+      stocklistSyncTimerRef.current = null;
+    }, 1200);
+  };
+
+  const handleCloudMonitoringDataChange = useCallback(
+    (next: MonitoringDataMap) => {
+      setCloudMonitoringData(next);
+      if (!authUser || !activeOutletId || skipNextOutletSyncRef.current) return;
+      if (monitoringSyncTimerRef.current !== null) {
+        window.clearTimeout(monitoringSyncTimerRef.current);
+      }
+      const uid = authUser.uid;
+      const outletId = activeOutletId;
+      monitoringSyncTimerRef.current = window.setTimeout(() => {
+        const byMonth: Record<string, MonitoringDataMap> = {};
+        for (const [dateKey, val] of Object.entries(next)) {
+          const mk = /^\d{4}-\d{2}/.test(dateKey) ? dateKey.slice(0, 7) : 'misc';
+          if (!byMonth[mk]) byMonth[mk] = {};
+          byMonth[mk][dateKey] = val;
+        }
+        for (const [mk, mm] of Object.entries(byMonth)) {
+          const serialized = JSON.stringify(mm);
+          if (lastSavedMonitoringByMonthRef.current[mk] !== serialized) {
+            lastSavedMonitoringByMonthRef.current[mk] = serialized;
+            void saveMonitoringMonthCloud(outletId, mk, mm, uid).catch(() => {
+              showToast('Gagal menyinkronkan monitoring ke cloud.');
+            });
+          }
+        }
+        monitoringSyncTimerRef.current = null;
+      }, 1200);
+    },
+    [authUser, activeOutletId]
+  );
+
+  const handleMigrateLocalToActiveOutlet = async () => {
+    if (!authUser || !isAdmin || !activeOutletId) return;
+    try {
+      const localPayload = {
+        entries: loadSalesEntries(),
+        settings: loadSettings(),
+        formulas: loadFormulaConfig(),
+        customPageData: loadCustomPageData(),
+        stocklist: loadStocklistConfig(),
+        monitoringData: loadMonitoringData(),
+        monitoringConfig: loadMonitoringConfig(),
+      };
+      const res = await migrateLocalDataToOutletCloud(activeOutletId, authUser.uid, localPayload);
+      const refreshed = await loadOutletOperationalData(activeOutletId);
+      setEntries(refreshed.entries);
+      setCustomPageData(refreshed.customPageData);
+      if (refreshed.stocklist) setStocklist(refreshed.stocklist);
+      setStockOpnameData(refreshed.stockOpnameData);
+      setCloudMonitoringData(refreshed.monitoringData);
+      setSettings(localPayload.settings);
+      setFormulas(localPayload.formulas);
+      setCloudMonitoringConfig(localPayload.monitoringConfig);
+      showToast(`Berhasil mengimpor ${res.entriesCount} laporan & pengaturan lokal ke cloud.`);
+    } catch {
+      showToast('Gagal mengimpor data lokal ke cloud.');
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOut(auth);
   };
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
+      }
+      if (stocklistSyncTimerRef.current !== null) {
+        window.clearTimeout(stocklistSyncTimerRef.current);
+      }
+      if (monitoringSyncTimerRef.current !== null) {
+        window.clearTimeout(monitoringSyncTimerRef.current);
+      }
+      for (const timer of Object.values(customPageSyncTimersRef.current)) {
+        window.clearTimeout(timer);
       }
     };
   }, []);
@@ -254,11 +486,23 @@ export default function App() {
 
   const handleSaveEntry = (payload: SalesFormPayload, editingId: string | null) => {
     if (editingId) {
-      setEntries((prev) =>
-        prev.map((item) => (item.id === editingId ? { ...item, ...payload } : item))
-      );
+      const existing = entries.find((item) => item.id === editingId);
+      const updatedEntry: SalesEntry = {
+        ...(existing ?? {
+          id: editingId,
+          createdAt: new Date().toISOString(),
+        }),
+        ...payload,
+        id: editingId,
+      };
+      setEntries((prev) => prev.map((item) => (item.id === editingId ? updatedEntry : item)));
       setEditingEntry(null);
       goToPage('riwayat');
+      if (authUser && activeOutletId) {
+        void upsertSalesEntryCloud(activeOutletId, updatedEntry, authUser.uid, false).catch(() => {
+          showToast('Gagal memperbarui laporan di cloud.');
+        });
+      }
       showToast('Perubahan laporan berhasil disimpan.');
       return;
     }
@@ -269,6 +513,11 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setEntries((prev) => [newEntry, ...prev]);
+    if (authUser && activeOutletId) {
+      void upsertSalesEntryCloud(activeOutletId, newEntry, authUser.uid, true).catch(() => {
+        showToast('Gagal menyimpan laporan ke cloud.');
+      });
+    }
     showToast('Laporan penjualan berhasil disimpan.', 'Lihat Riwayat', () => {
       setToast(null);
       goToPage('riwayat');
@@ -293,13 +542,26 @@ export default function App() {
     if (editingEntry?.id === id) {
       setEditingEntry(null);
     }
+    if (authUser && activeOutletId) {
+      void deleteSalesEntryCloud(activeOutletId, id).catch(() => {
+        showToast('Gagal menghapus laporan di cloud.');
+      });
+    }
     showToast('Laporan berhasil dihapus.');
   };
 
   const handleClearAll = () => {
+    const toDelete = entries.map((e) => e.id);
     setEntries([]);
     setEditingEntry(null);
     setConfirmClearAll(false);
+    if (authUser && activeOutletId) {
+      for (const id of toDelete) {
+        void deleteSalesEntryCloud(activeOutletId, id).catch(() => {
+          // ignore individual failure
+        });
+      }
+    }
     showToast('Semua laporan telah dihapus.');
   };
 
@@ -428,6 +690,7 @@ export default function App() {
     if (activePage === 'monitoring')
       return settings.pageLabels?.monitoringTabLabel || 'Monitoring Produksi';
     if (activePage === 'stocklist') return 'Stocklist';
+    if (activePage === 'akses') return 'Kelola Outlet & Tim';
     if (activePage === 'pengaturan') return 'Pengaturan';
     const custom = settings.customPages.find((p) => p.id === activePage);
     return custom?.title ?? 'Laporan Penjualan';
@@ -711,28 +974,82 @@ export default function App() {
           ))}
         </div>
 
-        {/* Pengaturan pinned at the bottom */}
+        {/* Admin-only controls pinned at the bottom */}
         <div className="mt-auto pt-2 border-t border-cyan-600/70">
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => goToPage('akses')}
+                onMouseEnter={() => void loadAdminAccessPanel()}
+                onFocus={() => void loadAdminAccessPanel()}
+                aria-current={activePage === 'akses' ? 'page' : undefined}
+                title="Kelola Outlet & Tim"
+                className={`w-full h-11 px-4 flex items-center gap-3 text-sm transition-colors cursor-pointer border-l-4 ${
+                  activePage === 'akses'
+                    ? 'bg-cyan-600/95 border-orange-500 font-semibold text-white'
+                    : 'border-transparent text-cyan-50 hover:bg-cyan-600/55 hover:text-white'
+                } ${expanded ? '' : 'justify-center px-0'}`}
+              >
+                <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {expanded && <span className="truncate">Kelola Outlet &amp; Tim</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => goToPage('pengaturan')}
+                onMouseEnter={() => void loadSettingsPage()}
+                onFocus={() => void loadSettingsPage()}
+                aria-current={activePage === 'pengaturan' ? 'page' : undefined}
+                title="Pengaturan"
+                className={`w-full h-11 px-4 flex items-center gap-3 text-sm transition-colors cursor-pointer border-l-4 ${
+                  activePage === 'pengaturan'
+                    ? 'bg-cyan-600/95 border-orange-500 font-semibold text-white'
+                    : 'border-transparent text-cyan-50 hover:bg-cyan-600/55 hover:text-white'
+                } ${expanded ? '' : 'justify-center px-0'}`}
+              >
+                <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {expanded && <span className="truncate">Pengaturan</span>}
+              </button>
+            </>
+          )}
           <button
             type="button"
-            onClick={() => goToPage('pengaturan')}
-            onMouseEnter={() => void loadSettingsPage()}
-            onFocus={() => void loadSettingsPage()}
-            aria-current={activePage === 'pengaturan' ? 'page' : undefined}
-            title="Pengaturan"
-            className={`w-full h-11 px-4 flex items-center gap-3 text-sm transition-colors cursor-pointer border-l-4 ${
-              activePage === 'pengaturan'
-                ? 'bg-cyan-600/95 border-orange-500 font-semibold text-white'
-                : 'border-transparent text-cyan-50 hover:bg-cyan-600/55 hover:text-white'
-            } ${expanded ? '' : 'justify-center px-0'}`}
+            onClick={() => void handleLogout()}
+            title="Keluar"
+            className={`w-full h-11 px-4 flex items-center gap-3 text-sm transition-colors cursor-pointer border-l-4 border-transparent text-cyan-100 hover:bg-cyan-600/55 hover:text-white ${
+              expanded ? '' : 'justify-center px-0'
+            }`}
           >
-            <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
-            {expanded && <span className="truncate">Pengaturan</span>}
+            <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {expanded && <span className="truncate">Keluar</span>}
           </button>
         </div>
       </nav>
     </div>
   );
+
+  if (!authReady || (authUser && authLoadingProfile)) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-sm text-slate-600">Menyiapkan akun &amp; data outlet...</div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthGate mode="login" />;
+  }
+
+  if (!isAdmin && outlets.length === 0) {
+    return (
+      <AuthGate
+        mode="pending_access"
+        userEmail={authUser.email}
+        userUid={authUser.uid}
+        onRetryAccessCheck={() => void bootstrapSession(authUser)}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -788,15 +1105,41 @@ export default function App() {
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={filteredAndSortedEntries.length === 0}
-            className="h-9 px-4 inline-flex items-center gap-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            Unduh CSV
-          </button>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {outlets.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                <Store className="w-3.5 h-3.5 text-cyan-700 shrink-0" aria-hidden="true" />
+                {outlets.length > 1 ? (
+                  <select
+                    aria-label="Pilih Outlet"
+                    value={activeOutletId}
+                    onChange={(e) => setActiveOutletId(e.target.value)}
+                    className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer max-w-[130px] sm:max-w-[180px]"
+                  >
+                    {outlets.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-xs font-semibold text-slate-800 max-w-[140px] truncate">
+                    {activeOutletName}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredAndSortedEntries.length === 0}
+              className="h-9 px-3 sm:px-4 inline-flex items-center gap-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Unduh CSV</span>
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7">
@@ -805,21 +1148,26 @@ export default function App() {
             <div className="py-12 text-center text-sm text-slate-500">Memuat halaman...</div>
           }
         >
-        {activePage === 'input' ? (
+        {cloudLoadingOutlet ? (
+          <div className="py-12 text-center text-sm text-slate-500">
+            Memuat data {activeOutletName}...
+          </div>
+        ) : activePage === 'input' ? (
           <div className="space-y-6">
             <div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                {settings.pageLabels?.inputTabLabel || 'Input Sales'} Hari Ini
+                {effectiveSettings.pageLabels?.inputTabLabel || 'Input Sales'} Hari Ini
               </h1>
               <p className="mt-1 text-sm text-slate-500">
-                Isi tanggal, produk terjual, ringkasan sales, serta rincian voucher dan card dalam
+                Outlet aktif: <span className="font-semibold text-slate-700">{activeOutletName}</span>{' '}
+                · Isi tanggal, produk terjual, ringkasan sales, serta rincian voucher dan card dalam
                 satu formulir.
               </p>
             </div>
 
             <SalesForm
               editingEntry={editingEntry}
-              settings={settings}
+              settings={effectiveSettings}
               formulas={formulas}
               onSubmit={handleSaveEntry}
               onCancelEdit={handleCancelEdit}
@@ -829,14 +1177,14 @@ export default function App() {
         ) : activePage === 'waste_rerun' ? (
           <WasteRerunPage
             entries={entries}
-            settings={settings}
+            settings={effectiveSettings}
             onOpenInputSales={() => goToPage('input')}
             onNotify={(message) => showToast(message)}
           />
         ) : activePage === 'sales_botol' ? (
           <SalesBotolPage
             entries={entries}
-            settings={settings}
+            settings={effectiveSettings}
             formulas={formulas}
             onOpenInputSales={() => goToPage('input')}
             onNotify={(message) => showToast(message)}
@@ -844,14 +1192,14 @@ export default function App() {
         ) : activePage === 'persentase' ? (
           <PersentasePage
             entries={entries}
-            settings={settings}
+            settings={effectiveSettings}
             onOpenInputSales={() => goToPage('input')}
             onNotify={(message) => showToast(message)}
           />
         ) : activePage === 'dsa' ? (
           <DsaPage
             entries={entries}
-            settings={settings}
+            settings={effectiveSettings}
             formulas={formulas}
             onOpenInputSales={() => goToPage('input')}
             onNotify={(message) => showToast(message)}
@@ -859,23 +1207,36 @@ export default function App() {
         ) : activePage === 'monitoring' ? (
           <MonitoringProduksiPage
             entries={entries}
-            settings={settings}
+            settings={effectiveSettings}
             formulas={formulas}
+            activeOutletId={activeOutletId}
+            cloudMonitoringData={cloudMonitoringData}
+            cloudMonitoringConfig={cloudMonitoringConfig}
+            onCloudMonitoringDataChange={handleCloudMonitoringDataChange}
             onOpenInputSales={() => goToPage('input')}
             onNotify={(message) => showToast(message)}
           />
         ) : activePage === 'stocklist' ? (
           <StocklistPage
             config={stocklist}
-            settings={settings}
+            settings={effectiveSettings}
             entries={entries}
             stockOpnameData={stockOpnameData}
-            onChange={setStocklist}
+            onChange={handleStocklistChange}
             onNotify={(message) => showToast(message)}
           />
-        ) : activePage === 'pengaturan' ? (
+        ) : activePage === 'akses' && isAdmin && authUser ? (
+          <AdminAccessPanel
+            adminUid={authUser.uid}
+            outlets={outlets}
+            activeOutletId={activeOutletId}
+            onOutletsChanged={setOutlets}
+            onMigrateLocalToActiveOutlet={handleMigrateLocalToActiveOutlet}
+            onNotify={(message) => showToast(message)}
+          />
+        ) : activePage === 'pengaturan' && isAdmin ? (
           <SettingsPage
-            settings={settings}
+            settings={effectiveSettings}
             formulas={formulas}
             entries={entries}
             onSave={handleSaveSettingsAndFormulas}
@@ -888,12 +1249,12 @@ export default function App() {
             return (
               <CustomPageView
                 page={page}
-                settings={settings}
+                settings={effectiveSettings}
                 formulas={formulas}
                 entries={entries}
                 savedState={customPageData[page.id]}
                 onUpdateState={(next) => handleUpdateCustomPageState(page.id, next)}
-                onOpenSettings={() => goToPage('pengaturan')}
+                onOpenSettings={() => isAdmin && goToPage('pengaturan')}
               />
             );
           })()

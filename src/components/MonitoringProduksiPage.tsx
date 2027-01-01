@@ -37,6 +37,10 @@ interface MonitoringProduksiPageProps {
   formulas: FormulaConfig;
   onOpenInputSales: () => void;
   onNotify: (message: string) => void;
+  activeOutletId?: string;
+  cloudMonitoringData?: MonitoringDataMap;
+  cloudMonitoringConfig?: MonitoringConfig | null;
+  onCloudMonitoringDataChange?: (next: MonitoringDataMap) => void;
 }
 
 const cellInputClass =
@@ -99,6 +103,10 @@ export const MonitoringProduksiPage: React.FC<MonitoringProduksiPageProps> = ({
   formulas,
   onOpenInputSales,
   onNotify,
+  activeOutletId,
+  cloudMonitoringData,
+  cloudMonitoringConfig,
+  onCloudMonitoringDataChange,
 }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     if (entries.length > 0) {
@@ -110,16 +118,35 @@ export const MonitoringProduksiPage: React.FC<MonitoringProduksiPageProps> = ({
     return getTodayISO().slice(0, 7);
   });
 
-  const [config] = useState<MonitoringConfig>(() => loadMonitoringConfig());
-  const [manualData, setManualData] = useState<MonitoringDataMap>(() => loadMonitoringData());
+  const [config, setConfig] = useState<MonitoringConfig>(
+    () => cloudMonitoringConfig ?? loadMonitoringConfig()
+  );
+  const [manualData, setManualData] = useState<MonitoringDataMap>(
+    () => cloudMonitoringData ?? loadMonitoringData()
+  );
   const [weekFilter, setWeekFilter] = useState<number>(0); // 0 = all weeks
   const [exporting, setExporting] = useState<boolean>(false);
 
   const outletDisplay = (settings.outletName?.trim() || config.storeName.trim() || 'OUTLET').toUpperCase();
 
   useEffect(() => {
+    if (cloudMonitoringConfig) {
+      setConfig(cloudMonitoringConfig);
+    }
+  }, [cloudMonitoringConfig]);
+
+  useEffect(() => {
+    if (cloudMonitoringData) {
+      setManualData(cloudMonitoringData);
+    }
+  }, [activeOutletId, cloudMonitoringData]);
+
+  useEffect(() => {
     saveMonitoringData(manualData);
-  }, [manualData]);
+    if (onCloudMonitoringDataChange && manualData !== cloudMonitoringData) {
+      onCloudMonitoringDataChange(manualData);
+    }
+  }, [manualData, onCloudMonitoringDataChange, cloudMonitoringData]);
 
   const ml = settings.monitoringLabels;
 

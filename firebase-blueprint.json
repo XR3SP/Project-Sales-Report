@@ -1,0 +1,299 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna aplikasi dan status otorisasi dasar (PII terisolasi per pemilik atau admin).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "staff"]
+        },
+        "hasOutletAccess": {
+          "type": "boolean"
+        },
+        "assignedOutletIds": {
+          "type": "array",
+          "description": "Daftar ID outlet yang boleh diakses staf (maksimal 10, hanya dikelola admin)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "hasOutletAccess", "assignedOutletIds", "createdAt", "updatedAt"]
+    },
+    "AdminEntry": {
+      "title": "AdminEntry",
+      "description": "Daftar UID admin yang memiliki akses penuh ke seluruh outlet, pengaturan, dan formula.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "Outlet": {
+      "title": "Outlet",
+      "description": "Master outlet (default Outlet 1 dan Outlet 2).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "active", "createdAt", "updatedAt"]
+    },
+    "OutletMember": {
+      "title": "OutletMember",
+      "description": "Keanggotaan staf pada outlet tertentu (Master Gate untuk seluruh data operasional outlet).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "outletId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "outletId", "email", "displayName", "addedBy", "createdAt"]
+    },
+    "SalesEntryDoc": {
+      "title": "SalesEntryDoc",
+      "description": "Laporan penjualan harian per outlet dengan payload map native.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "outletId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Data SalesEntry lengkap dalam format Map native Firestore."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "outletId", "ownerUid", "date", "payload", "createdAt", "updatedAt"]
+    },
+    "OutletScopedDoc": {
+      "title": "OutletScopedDoc",
+      "description": "Dokumen operasional terikat outlet (halaman kustom, stocklist, stock opname, monitoring bulanan).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "outletId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Payload data dalam format Map native Firestore."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "outletId", "payload", "updatedBy", "updatedAt"]
+    },
+    "AppConfigDoc": {
+      "title": "AppConfigDoc",
+      "description": "Konfigurasi global aplikasi (settings, formulas khusus admin, monitoringConfig).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Objek konfigurasi dalam format Map native Firestore."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "payload", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna dan status akses dasar (PII dibatasi untuk pemilik dan admin)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Daftar UID admin tambahan (dikelola admin)."
+    },
+    "/outlets/{outletId}": {
+      "schema": { "$ref": "#/entities/Outlet" },
+      "description": "Master outlet yang didukung aplikasi."
+    },
+    "/outlets/{outletId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/OutletMember" },
+      "description": "Relasi keanggotaan staf per outlet (Master Gate)."
+    },
+    "/outlets/{outletId}/salesEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/SalesEntryDoc" },
+      "description": "Laporan penjualan harian per outlet."
+    },
+    "/outlets/{outletId}/customPages/{pageId}": {
+      "schema": { "$ref": "#/entities/OutletScopedDoc" },
+      "description": "Data halaman kustom per outlet."
+    },
+    "/outlets/{outletId}/stocklist/{docId}": {
+      "schema": { "$ref": "#/entities/OutletScopedDoc" },
+      "description": "Konfigurasi dan data stocklist per outlet."
+    },
+    "/outlets/{outletId}/stockOpname/{opnameKey}": {
+      "schema": { "$ref": "#/entities/OutletScopedDoc" },
+      "description": "Data stock opname per outlet."
+    },
+    "/outlets/{outletId}/monitoringData/{monthKey}": {
+      "schema": { "$ref": "#/entities/OutletScopedDoc" },
+      "description": "Data monitoring produksi harian per bulan per outlet."
+    },
+    "/appConfig/formulas": {
+      "schema": { "$ref": "#/entities/AppConfigDoc" },
+      "description": "Konfigurasi formula sel (baca dan tulis khusus Admin)."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfigDoc" },
+      "description": "Konfigurasi global non-formula (settings, monitoringConfig)."
+    }
+  }
+}
